@@ -5,6 +5,23 @@ import { observeRequest } from '../app-health.mjs';
 afterEach(() => vi.unstubAllGlobals());
 
 describe('App Health endpoint observer', () => {
+  it('is silent by default even when an ingest key is configured', () => {
+    const send = vi.fn();
+    vi.stubGlobal('fetch', send);
+    const waitUntil = vi.fn();
+
+    observeRequest(
+      new Request('https://karte.cc/api/pages'),
+      new Response(null, { status: 200 }),
+      1,
+      { APP_HEALTH_INGEST_KEY: 'test-key' },
+      { waitUntil },
+    );
+
+    expect(send).not.toHaveBeenCalled();
+    expect(waitUntil).not.toHaveBeenCalled();
+  });
+
   it('aggregates API routes without sending dynamic path or query values', async () => {
     const send = vi.fn().mockResolvedValue(new Response(null, { status: 202 }));
     vi.stubGlobal('fetch', send);
@@ -17,7 +34,10 @@ describe('App Health endpoint observer', () => {
       ),
       new Response(null, { status: 503 }),
       12.7,
-      { APP_HEALTH_INGEST_KEY: 'test-key' },
+      {
+        APP_HEALTH_ENDPOINT_TELEMETRY: '1',
+        APP_HEALTH_INGEST_KEY: 'test-key',
+      },
       ctx,
     );
     await Promise.all(pending);
@@ -48,14 +68,17 @@ describe('App Health endpoint observer', () => {
       new Request('https://karte.cc/api/private-segment/secret'),
       new Response(null, { status: 200 }),
       1,
-      { APP_HEALTH_INGEST_KEY: 'test-key' },
+      {
+        APP_HEALTH_ENDPOINT_TELEMETRY: '1',
+        APP_HEALTH_INGEST_KEY: 'test-key',
+      },
       ctx,
     );
     observeRequest(
       new Request('https://karte.cc/api/pages'),
       new Response(null, { status: 200 }),
       1,
-      {},
+      { APP_HEALTH_ENDPOINT_TELEMETRY: '1' },
       ctx,
     );
 
@@ -74,7 +97,10 @@ describe('App Health endpoint observer', () => {
       new Request('https://karte.cc/contact/private-email-address'),
       new Response(null, { status: 200 }),
       3,
-      { APP_HEALTH_INGEST_KEY: 'test-key' },
+      {
+        APP_HEALTH_ENDPOINT_TELEMETRY: '1',
+        APP_HEALTH_INGEST_KEY: 'test-key',
+      },
       ctx,
     );
     await Promise.all(pending);
