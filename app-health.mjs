@@ -1,9 +1,9 @@
 // App-Health endpoint telemetry: per-route method/status/duration shipped to
 // the ingest collector. Dependency-free — the ingest wire format is a single
-// POST. Silent no-op until APP_HEALTH_INGEST_KEY is set (secret, not vars: a
-// same-name vars entry replaces the secret on deploy). Telemetry can never
-// fail a request. Paths collapse to route templates — raw slugs never leave
-// the worker.
+// POST. Silent no-op unless APP_HEALTH_ENDPOINT_TELEMETRY is exactly '1' and
+// APP_HEALTH_INGEST_KEY is set (secret, not vars: a same-name vars entry
+// replaces the secret on deploy). Telemetry can never fail a request. Paths
+// collapse to route templates — raw slugs never leave the worker.
 
 const INGEST_ENDPOINT = 'https://ingest.sassmaker.com/v1/ingest';
 const API_GROUPS = new Set([
@@ -72,6 +72,7 @@ function routeFor(pathname) {
 }
 
 export function observeRequest(request, response, durationMs, env, ctx) {
+  if (env?.APP_HEALTH_ENDPOINT_TELEMETRY !== '1') return;
   const key =
     typeof env?.APP_HEALTH_INGEST_KEY === 'string'
       ? env.APP_HEALTH_INGEST_KEY.trim()
