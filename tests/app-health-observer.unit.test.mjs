@@ -110,3 +110,47 @@ describe('App Health endpoint observer', () => {
     expect(body).not.toContain('private-email-address');
   });
 });
+
+it('limits unconfigured 5xx reporting to one safe log per five minutes per isolate', async () => {
+  const send = vi.fn().mockResolvedValue(new Response(null, { status: 202 }));
+  vi.stubGlobal('fetch', send);
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+  const pending = [];
+  const ctx = { waitUntil: (promise) => pending.push(promise) };
+  const request = new Request(
+    'https://example.org/api/pages/private-id?q=private-query',
+  );
+  const env = { APP_HEALTH_INGEST_KEY: 'test-key' };
+  const error = new Response(null, { status: 503 });
+  try {
+    observeRequest(request, error, 1, {}, ctx);
+    observeRequest(
+      request,
+      error,
+      1,
+      { ...env, APP_HEALTH_ENDPOINT_TELEMETRY: '0' },
+      ctx,
+    );
+    observeRequest(request, new Response(null, { status: 404 }), 1, env, ctx);
+    expect(send).not.toHaveBeenCalled();
+    for (let i = 0; i < 100; i++) observeRequest(request, error, 1, env, ctx);
+    expect(send).toHaveBeenCalledTimes(1);
+    const [url, options] = send.mock.calls[0];
+    expect(url).toBe('https://ingest.sassmaker.com/v1/logs');
+    expect(options.body).not.toContain('private-');
+    expect(JSON.parse(options.body).logs).toMatchObject([
+      {
+        event: 'request.failed',
+        level: 'error',
+        props: { route: '/api/pages', status: 503 },
+      },
+    ]);
+    now.mockReturnValue(1_300_000);
+    send.mockRejectedValueOnce(new Error('collector unavailable'));
+    observeRequest(request, error, 1, env, ctx);
+    await Promise.all(pending);
+    expect(send).toHaveBeenCalledTimes(2);
+  } finally {
+    now.mockRestore();
+  }
+});
