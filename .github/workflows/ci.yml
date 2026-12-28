@@ -12,6 +12,7 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v6
+      - run: python3 -I .github/test_daily_actions.py
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
