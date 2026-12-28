@@ -14,6 +14,7 @@ import openNext, {
   DOShardedTagCache as OpenNextDOShardedTagCache,
 } from './.open-next/worker.js';
 import { handleAgentEdge, withApiJsonNotFound } from './agent-edge.mjs';
+import { dailyActions } from './daily-actions.mjs';
 import { handlePublicRouteMarkdown } from './public-route-markdown.mjs';
 import { RateLimiterDO as RateLimiterDurableObject } from './rate-limiter-do.mjs';
 import { withTiming } from './timing.mjs';
@@ -237,12 +238,19 @@ function isSourceDocument(path) {
     '/api/md/_catalog',
   ].includes(path);
 }
+const timedFetch = withTiming(async function fetch(request, env, ctx) {
+  const documentContext = { request };
+  const response = await fetchPublic(request, env, ctx, documentContext);
+  return withPublicDocumentHints(documentContext.request, response);
+});
+
 export default {
-  fetch: withTiming(async function fetch(request, env, ctx) {
-    const documentContext = { request };
-    const response = await fetchPublic(request, env, ctx, documentContext);
-    return withPublicDocumentHints(documentContext.request, response);
-  }),
+  fetch(request, env, ctx) {
+    if (new URL(request.url).pathname === '/api/internal/daily-actions') {
+      return dailyActions(request, env);
+    }
+    return timedFetch(request, env, ctx);
+  },
 };
 
 async function loadPublicMarkdown(request, env, ctx, sourcePath) {

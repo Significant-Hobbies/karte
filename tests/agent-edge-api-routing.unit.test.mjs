@@ -344,3 +344,16 @@ it('HEAD document fallback never writes a non-GET cache entry', async () => {
   expect(match).not.toHaveBeenCalled();
   expect(put).not.toHaveBeenCalled();
 });
+
+it('rejects unauthorized aggregate reads outside telemetry and Next.js', async () => {
+  const outbound = vi.fn();
+  vi.stubGlobal('fetch', outbound);
+  const response = await request('/api/internal/daily-actions', {
+    method: 'POST',
+  });
+  expect(response.status).toBe(401);
+  expect(response.headers.get('server-timing')).toBeNull();
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(openNextStub.calls).toEqual([]);
+  expect(outbound).not.toHaveBeenCalled();
+});
