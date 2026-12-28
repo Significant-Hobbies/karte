@@ -2,52 +2,40 @@ name: Daily action aggregate
 on:
   schedule:
     - cron: '37 19 * * *'
-  workflow_dispatch:
+
+concurrency:
+  group: karte-daily-actions
+  cancel-in-progress: false
 
 permissions:
   id-token: write
 
 jobs:
   report:
-    if: github.repository_id == '1173915970' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'schedule' && github.run_attempt == '1' && github.repository_id == '1173915970' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
       # No checkout or dependencies in the credentialed job.
       - name: Report yesterday's complete IST aggregate
-        env:
-          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         shell: python3 -I {0}
         run: |
           import datetime as dt
           import json
           import os
-          import re
           import urllib.error
           import urllib.parse
           import urllib.request
 
           RECEIVER = 'https://health.sassmaker.com/v1/fleet/daily-actions'
-          DATABASE = 'c1a2aab0-9b0d-418b-a2da-ae627e1da72d'
-          SQL = """
-          WITH bounded AS MATERIALIZED (
-            SELECT id, createdAt, published FROM pages NOT INDEXED LIMIT 5001
-          )
-          SELECT CASE WHEN count(*) <= 5000 AND count(*) = count(
-            CASE WHEN typeof(createdAt) = 'integer' AND createdAt BETWEEN 0 AND 9999999999 THEN 1 END
-          ) THEN count(DISTINCT CASE
-            WHEN createdAt >= CAST(?1 AS INTEGER) AND createdAt < CAST(?2 AS INTEGER) AND published = 1
-            THEN id END)
-          END AS total FROM bounded
-          """
+          SOURCE = 'https://karte.cc/api/internal/daily-actions'
 
           class NoRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self, *args):
                   return None
 
           def request(url, token, payload=None):
-              body = None if payload is None else json.dumps(payload).encode()
+              body = b'' if url == SOURCE else None if payload is None else json.dumps(payload).encode()
               req = urllib.request.Request(url, data=body, headers={
                   'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'
               })
@@ -57,35 +45,31 @@ jobs:
                   if url != RECEIVER:
                       return json.loads(response.read(65536))
 
+          def identity(env, send, audience):
+              oidc = env['ACTIONS_ID_TOKEN_REQUEST_URL']
+              if urllib.parse.urlsplit(oidc).scheme != 'https':
+                  raise ValueError()
+              oidc += ('&' if '?' in oidc else '?') + urllib.parse.urlencode({'audience': audience})
+              bearer = send(oidc, env['ACTIONS_ID_TOKEN_REQUEST_TOKEN'])['value']
+              if not isinstance(bearer, str) or not bearer:
+                  raise ValueError()
+              return bearer
+
           def publish(now, env, send):
-              stage = 'setup'
+              stage = 'source identity'
               try:
-                  account = env['ACCOUNT']
-                  if not re.fullmatch('[a-f0-9]{32}', account) or not env['TOKEN']:
+                  day = now.astimezone(dt.timezone(dt.timedelta(hours=5, minutes=30))).date()
+                  date = (day - dt.timedelta(days=1)).isoformat()
+                  source_token = identity(env, send, SOURCE)
+                  stage = 'aggregate'
+                  row = send(SOURCE, source_token)
+                  if (set(row) != {'date', 'count'} or row['date'] != date or
+                          type(row['count']) is not int or not 0 <= row['count'] <= 5000):
                       raise ValueError()
-                  end = now.astimezone(dt.timezone(dt.timedelta(hours=5, minutes=30))).replace(
-                      hour=0, minute=0, second=0, microsecond=0)
-                  start = end - dt.timedelta(days=1)
-                  stage = 'database'
-                  result = send(
-                      f'https://api.cloudflare.com/client/v4/accounts/{account}/d1/database/{DATABASE}/query',
-                      env['TOKEN'], {'sql': SQL, 'params': [str(int(start.timestamp())), str(int(end.timestamp()))]})
-                  statement, = result['result']
-                  row, = statement['results']
-                  total = row['total']
-                  if (result['success'] is not True or statement['success'] is not True or
-                          type(total) is not int or not 0 <= total <= 5000):
-                      raise ValueError()
-                  stage = 'identity'
-                  oidc = env['ACTIONS_ID_TOKEN_REQUEST_URL']
-                  if urllib.parse.urlsplit(oidc).scheme != 'https':
-                      raise ValueError()
-                  oidc += ('&' if '?' in oidc else '?') + urllib.parse.urlencode({'audience': RECEIVER})
-                  bearer = send(oidc, env['ACTIONS_ID_TOKEN_REQUEST_TOKEN'])['value']
-                  if not isinstance(bearer, str) or not bearer:
-                      raise ValueError()
+                  stage = 'delivery identity'
+                  bearer = identity(env, send, RECEIVER)
                   stage = 'delivery'
-                  send(RECEIVER, bearer, {'date': start.date().isoformat(), 'count': total})
+                  send(RECEIVER, bearer, {'date': date, 'count': row['count']})
               except Exception as error:
                   # Never include exception messages, URLs, credentials, response bodies or counts.
                   status = error.code if isinstance(error, urllib.error.HTTPError) else None

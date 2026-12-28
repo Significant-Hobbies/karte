@@ -1,7 +1,6 @@
-"""Offline execution of the workflow's isolated Python step against synthetic SQLite."""
+"""Offline execution of the workflow's isolated Python step with mock transports."""
 import datetime as dt
 import pathlib
-import sqlite3
 import textwrap
 import unittest
 from urllib.error import HTTPError
@@ -14,92 +13,61 @@ scope = {"__name__": "fixture"}
 exec(compile(step, "daily-actions.yml", "exec"), scope)
 receiver = "https://health.sassmaker.com/v1/fleet/daily-actions"
 now = dt.datetime.fromisoformat("2026-01-01T18:30:00+00:00")
-end = int(now.timestamp())
-start = end - 86400
+source = "https://karte.cc/api/internal/daily-actions"
 
 
 class Aggregate(unittest.TestCase):
     def setUp(self):
-        self.db = sqlite3.connect(":memory:")
-        self.addCleanup(self.db.close)
         self.calls = []
-        self.env = dict(ACCOUNT="a"*32, TOKEN="d1", ACTIONS_ID_TOKEN_REQUEST_TOKEN="runner",
+        self.env = dict(ACTIONS_ID_TOKEN_REQUEST_TOKEN="runner",
                         ACTIONS_ID_TOKEN_REQUEST_URL="https://example.test/?api-version=2")
-        self.db.execute("CREATE TABLE pages(id,createdAt,published)")
+        self.row = {"date": "2026-01-01", "count": 0}
 
     def send(self, url, token, payload=None):
         self.calls.append((url, token, payload))
-        if len(self.calls) == 1:
-            self.assertTrue(url.startswith("https://api.cloudflare.com/client/v4/accounts/"))
-            self.assertEqual(token, "d1")
-            self.assertEqual(payload["params"], [str(start), str(end)])
-            total, = self.db.execute(payload["sql"], payload["params"]).fetchone()
-            return {"success": True, "result": [{"success": True, "results": [{"total": total}]}]}
-        if len(self.calls) == 2:
+        if len(self.calls) in (1, 3):
+            audience = source if len(self.calls) == 1 else receiver
             self.assertEqual(token, "runner")
-            self.assertEqual(parse_qs(urlsplit(url).query)["audience"], [receiver])
+            self.assertEqual(parse_qs(urlsplit(url).query)["audience"], [audience])
             self.assertIsNone(payload)
-            return {"value": "oidc"}
+            return {"value": "token:" + audience}
+        if len(self.calls) == 2:
+            self.assertEqual((url, token, payload), (source, "token:" + source, None))
+            return self.row
 
-    def publish(self, expected):
+    def test_exactly_one_read_and_upload(self):
         scope["publish"](now, self.env, self.send)
-        self.assertEqual(len(self.calls), 3)
-        self.assertEqual(self.calls[-1], (receiver, "oidc", {"date": "2026-01-01", "count": expected}))
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(self.calls[-1], (receiver, "token:" + receiver, self.row))
 
-    def insert(self, rows):
-        self.db.executemany("INSERT INTO pages VALUES (?,?,?)", rows)
-
-    def test_window(self):
-        self.insert([
-            ('a', start, 1), ('b', end - 1, 1), ('c', end, 1),
-            ('d', start - 1, 1), ('e', start, 0),
-        ])
-        self.publish(2)
-
-    def test_empty(self):
-        self.publish(0)
-
-    def test_overflow_is_unknown(self):
-        self.insert((i, start, 1) for i in range(5001))
-        with self.assertRaisesRegex(SystemExit, '^Daily aggregate unavailable: database$'):
-            scope["publish"](now, self.env, self.send)
-        self.assertEqual(len(self.calls), 1)
-
-    def test_http_errors_disclose_only_stage_and_status(self):
-        for index, stage in enumerate(('database', 'identity', 'delivery')):
+    def test_http_error_does_not_echo_values_or_retry(self):
+        for index, stage in enumerate(("source identity", "aggregate", "delivery identity", "delivery")):
             self.calls.clear()
 
             def fail(*args):
                 if len(self.calls) == index:
-                    raise HTTPError('private url', 403, 'private message', {}, None)
+                    raise HTTPError("private url", 403, "private message", {}, None)
                 return self.send(*args)
 
-            with self.assertRaisesRegex(SystemExit, f'^Daily aggregate unavailable: {stage} HTTP 403$'):
-                scope['publish'](now, self.env, fail)
+            with self.assertRaisesRegex(SystemExit, f"^Daily aggregate unavailable: {stage} HTTP 403$"):
+                scope["publish"](now, self.env, fail)
             self.assertEqual(len(self.calls), index)
 
-    def test_invalid_responses_never_echo_values(self):
-        for response in ({'result': ['private']}, {'success': False, 'message': 'private'}):
-            with self.assertRaisesRegex(SystemExit, '^Daily aggregate unavailable: database$'):
-                scope['publish'](now, self.env, lambda *args: response)
-        with self.assertRaisesRegex(SystemExit, '^Daily aggregate unavailable: setup$'):
-            scope['publish'](now, {}, self.send)
-        self.assertEqual(self.calls, [])
+    def test_reject_unexpected_fields_invalid_count_and_wrong_ist_day(self):
+        for extra in [{"secret": "private"}, {"count": True}, {"count": -1},
+                      {"count": 5001}, {"date": "2025-12-31"}]:
+            self.calls.clear()
+            self.row = {"date": "2026-01-01", "count": 1, **extra}
+            with self.assertRaisesRegex(SystemExit, "^Daily aggregate unavailable: aggregate$"):
+                scope["publish"](now, self.env, self.send)
+            self.assertEqual(len(self.calls), 2)
 
-    def test_previous_day_just_before_ist_midnight(self):
-        def capture(url, token, payload):
-            self.calls.append(payload['params'])
-            return {}
-
-        with self.assertRaisesRegex(SystemExit, '^Daily aggregate unavailable: database$'):
-            scope['publish'](now - dt.timedelta(seconds=1), self.env, capture)
-        self.assertEqual(self.calls, [[str(start - 86400), str(start)]])
-
-    def test_database_and_privileges(self):
-        self.assertIn(scope["DATABASE"], (ROOT / "wrangler.jsonc").read_text())
-        self.assertNotIn("uses:", workflow)
+    def test_schedule_only(self):
+        for marker in ("workflow_dispatch", "pull_request", "uses:", "secrets.", "CLOUDFLARE"):
+            self.assertNotIn(marker, workflow)
         self.assertIn("github.ref == 'refs/heads/main'", workflow)
-        self.assertNotIn("pull_request", workflow)
+        self.assertIn("github.run_attempt == '1'", workflow)
+        self.assertIn("concurrency:", workflow)
 
 
 if __name__ == "__main__":
