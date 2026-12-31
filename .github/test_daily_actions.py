@@ -36,6 +36,20 @@ class Aggregate(unittest.TestCase):
             with self.assertRaises(ValueError):
                 delay(fixture(receiver, **updates), receiver, 100)
 
+    def test_no_post_after_wrong_audience(self):
+        for index, stage in ((1, 'source'), (3, 'delivery')):
+            self.calls.clear()
+
+            def wrong(*args):
+                result = self.send(*args)
+                if len(self.calls) == index:
+                    return {'value': fixture('private')}
+                return result
+
+            with self.assertRaisesRegex(SystemExit, f'^Daily aggregate unavailable: {stage} identity timing or audience$'):
+                scope['publish'](now, self.env, wrong)
+            self.assertEqual(len(self.calls), index)
+
     def setUp(self):
         self.clock = unittest.mock.Mock()
         self.clock.time.return_value = 100
@@ -62,7 +76,7 @@ class Aggregate(unittest.TestCase):
     def test_exactly_one_read_and_upload(self):
         scope["publish"](now, self.env, self.send)
         self.assertEqual(len(self.calls), 4)
-        self.assertEqual(self.clock.sleep.call_count, 2)
+        self.assertEqual(self.clock.sleep.call_args_list, [unittest.mock.call(2)] * 2)
         self.assertEqual(self.calls[-1], (receiver, fixture(receiver), self.row))
 
     def test_http_error_does_not_echo_values_or_retry(self):

@@ -71,8 +71,12 @@ test('rejects every untrusted context before D1', async () => {
 test('one bounded query per success, IST boundaries, retention and unknowns', async (t) => {
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());
-  sqlite.exec('CREATE TABLE pages(createdAt INTEGER, published INTEGER)');
-  const insert = sqlite.prepare('INSERT INTO pages VALUES (?,?)');
+  sqlite.exec(
+    'CREATE TABLE pages(createdAt INTEGER, published INTEGER, updatedAt INTEGER)',
+  );
+  const insert = sqlite.prepare(
+    'INSERT INTO pages(createdAt,published) VALUES (?,?)',
+  );
   let reads = 0;
   const db = {
     prepare(sql) {
@@ -99,10 +103,21 @@ test('one bounded query per success, IST boundaries, retention and unknowns', as
     job_workflow_ref: claims.workflow_ref,
   });
   assert.deepEqual(await response.json(), { date: '2026-01-01', count: 2 });
-  insert.run(null, 1);
+  for (const ms of [-86400001, -86400000, -1, 0])
+    insert.run(end * 1000 + ms, 1);
+  const legacy = sqlite.prepare('INSERT INTO pages VALUES (NULL,1,?)');
+  legacy.run(end - 86401);
+  legacy.run((end - 86400) * 1000 - 1);
+  assert.equal((await (await call(db)).json()).count, 4);
+  for (const invalid of [null, 0, end - 86400, end * 1000, 'bad']) {
+    legacy.run(invalid);
+    assert.equal((await call(db)).status, 503);
+    sqlite.exec('DELETE FROM pages WHERE rowid = last_insert_rowid()');
+  }
+  insert.run(12345678901, 1);
   assert.equal((await call(db)).status, 503);
   sqlite.exec('DELETE FROM pages');
   for (let i = 0; i < 5001; i++) insert.run(end - 1, 1);
   assert.equal((await call(db)).status, 503);
-  assert.equal(reads, 4);
+  assert.equal(reads, 10);
 });
