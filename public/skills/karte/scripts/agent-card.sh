@@ -26,9 +26,8 @@ api_key() {
 }
 
 verification_payload() {
-  printf '%s\0' "$1" "$2" "$3" | jq -Rsc --arg src "${KARTE_DISCOVERY_SOURCE:-}" '
-    split("\u0000") as $parts |
-    {email:$parts[0],code:$parts[1],keyName:$parts[2]} +
+  printf '%s' "$2" | jq -Rsc --arg email "$1" --arg name "$3" --arg src "${KARTE_DISCOVERY_SOURCE:-}" '
+    {email:$email,code:.,keyName:$name} +
     (if (["search","assistant","github","directory","recommendation","social","other"] | index($src)) != null then {discoverySource:$src} else {} end)'
 }
 
