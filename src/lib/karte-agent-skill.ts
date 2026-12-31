@@ -94,6 +94,12 @@ curl -sS ${appUrl}/api/auth/agent/verify-code \\
   -d '{"email":"ops@example.com","code":"123456","keyName":"cursor"}'
 \`\`\`
 
+Optional discoverySource on verify-code records how the operator first found Karte.
+Use only an explicitly supplied choice from search, assistant, github, directory,
+recommendation, social or other. Omit it when unknown. Never guess from the
+current tool or send a URL, personal information or free text. The shell helper
+accepts the same optional choice through KARTE_DISCOVERY_SOURCE.
+
 5. Save the key immediately — do not ask the user to store it manually:
 
 \`\`\`bash
