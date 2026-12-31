@@ -560,6 +560,7 @@ export const apiKeys = sqliteTable('apiKeys', {
     .notNull()
     .references(() => user.id, { onDelete: 'cascade' }),
   name: text('name').notNull(),
+  discoverySource: text('discoverySource'),
   keyPrefix: text('keyPrefix').notNull(),
   keyHash: text('keyHash').notNull().unique(),
   createdAt: integer('createdAt', { mode: 'timestamp' }).notNull(),

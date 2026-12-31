@@ -25,6 +25,12 @@ api_key() {
   die "no API key found; set KARTE_API_KEY or run: $0 auth --email you@example.com --code 123456"
 }
 
+verification_payload() {
+  printf '%s' "$2" | jq -Rsc --arg email "$1" --arg name "$3" --arg src "${KARTE_DISCOVERY_SOURCE:-}" '
+    {email:$email,code:.,keyName:$name} +
+    (if (["search","assistant","github","directory","recommendation","social","other"] | index($src)) != null then {discoverySource:$src} else {} end)'
+}
+
 request_json() {
   local method="$1"
   local path="$2"
@@ -32,7 +38,7 @@ request_json() {
   if [[ -n "${body}" ]]; then
     curl -fsS -X "${method}" "${BASE_URL}${path}" \
       -H "content-type: application/json" \
-      -d "${body}"
+      --data-binary @- <<< "${body}"
   else
     curl -fsS -X "${method}" "${BASE_URL}${path}"
   fi
@@ -68,7 +74,9 @@ cmd_auth() {
   [[ -n "${email}" && -n "${code}" ]] || die "usage: auth --email ops@example.com --code 123456 [--key-name cursor]"
 
   local resp api_key_value dest
-  resp="$(request_json POST /api/auth/agent/verify-code "{\"email\":\"${email}\",\"code\":\"${code}\",\"keyName\":\"${key_name}\"}")"
+  local payload
+  payload="$(verification_payload "$email" "$code" "$key_name")"
+  resp="$(request_json POST /api/auth/agent/verify-code "${payload}")"
   api_key_value="$(printf '%s' "${resp}" | jq -er '.apiKey')"
   dest="$(dirname "${CREDS}")"
   mkdir -p "${dest}"
@@ -147,7 +155,9 @@ cmd_signup() {
 
   # 4. Exchange the code for a kk_ API key and persist it.
   local resp api_key_value dest
-  resp="$(request_json POST /api/auth/agent/verify-code "{\"email\":\"${email}\",\"code\":\"${code}\",\"keyName\":\"${key_name}\"}")" \
+  local payload
+  payload="$(verification_payload "$email" "$code" "$key_name")"
+  resp="$(request_json POST /api/auth/agent/verify-code "${payload}")" \
     || die "karte: verify-code failed"
   api_key_value="$(printf '%s' "${resp}" | jq -er '.apiKey')" || die "karte: no apiKey in verify-code response"
   dest="$(dirname "${CREDS}")"

@@ -16,7 +16,12 @@ export async function POST(req: Request) {
   const ip =
     req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown';
 
-  let body: { email?: unknown; code?: unknown; keyName?: unknown };
+  let body: {
+    email?: unknown;
+    code?: unknown;
+    keyName?: unknown;
+    discoverySource?: unknown;
+  };
   try {
     body = await req.json();
   } catch {
@@ -113,7 +118,11 @@ export async function POST(req: Request) {
   await db.delete(agentAuthCodes).where(eq(agentAuthCodes.email, email));
 
   const operator = await findOrCreateOperator(email);
-  const { row, rawKey } = await createApiKey(operator.id, keyName);
+  const { row, rawKey } = await createApiKey(
+    operator.id,
+    keyName,
+    body.discoverySource,
+  );
 
   return NextResponse.json({
     apiKey: rawKey,

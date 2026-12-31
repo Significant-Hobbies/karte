@@ -1,9 +1,9 @@
 import 'server-only';
 
 import { and, eq, isNull } from 'drizzle-orm';
-
 import { db } from '@/db';
 import { apiKeys, user } from '@/db/schema';
+import { agentDiscoverySource } from '@/lib/agent-discovery';
 
 import {
   apiKeyPrefix,
@@ -29,7 +29,11 @@ export async function authenticateApiKey(
   return { userId: row.userId, apiKeyId: row.id };
 }
 
-export async function createApiKey(userId: string, name: string) {
+export async function createApiKey(
+  userId: string,
+  name: string,
+  source?: unknown,
+) {
   const rawKey = generateApiKeyRaw();
   const keyHash = await hashSecret(rawKey);
   const now = new Date();
@@ -39,6 +43,7 @@ export async function createApiKey(userId: string, name: string) {
     .values({
       userId,
       name,
+      discoverySource: agentDiscoverySource(source),
       keyPrefix: apiKeyPrefix(rawKey),
       keyHash,
       createdAt: now,
