@@ -28,16 +28,26 @@ function authorized(p) {
   );
 }
 
-// Drizzle stores pages.createdAt as Unix seconds. Never infer an empty day
-// from an incomplete scan, unknown timestamps or a missing aggregate.
+// Legacy imports used milliseconds. An earlier update proves a page already
+// existed before this day, but must never be counted as its creation time.
 const sql = `
 WITH bounded AS MATERIALIZED (
-  SELECT createdAt, published FROM pages NOT INDEXED LIMIT 5001
+  SELECT createdAt, updatedAt, published FROM pages NOT INDEXED LIMIT 5001
+), normalized AS (
+  SELECT published, CASE WHEN typeof(createdAt) = 'integer' THEN
+    CASE WHEN createdAt BETWEEN 0 AND 9999999999 THEN createdAt
+         WHEN createdAt BETWEEN 1000000000000 AND 9999999999999 THEN createdAt / 1000 END
+  END AS stamp,
+  CASE WHEN createdAt IS NULL AND typeof(updatedAt) = 'integer' AND (
+    updatedAt BETWEEN 1000000000 AND ?1 - 1 OR
+    updatedAt BETWEEN 1000000000000 AND ?1 * 1000 - 1
+  ) THEN 1 END AS predates
+  FROM bounded
 )
 SELECT CASE WHEN count(*) <= 5000 AND count(*) = count(
-  CASE WHEN typeof(createdAt) = 'integer' AND createdAt BETWEEN 0 AND 9999999999 THEN 1 END
-) THEN count(CASE WHEN createdAt >= ?1 AND createdAt < ?2 AND published = 1 THEN 1 END)
-END AS total FROM bounded`;
+  CASE WHEN stamp IS NOT NULL OR predates = 1 THEN 1 END
+) THEN count(CASE WHEN stamp >= ?1 AND stamp < ?2 AND published = 1 THEN 1 END)
+END AS total FROM normalized`;
 
 export async function dailyActions(
   request,

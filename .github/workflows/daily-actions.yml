@@ -20,6 +20,8 @@ jobs:
       - name: Report yesterday's complete IST aggregate
         shell: python3 -I {0}
         run: |
+          import base64
+          import time
           import datetime as dt
           import json
           import os
@@ -55,12 +57,30 @@ jobs:
                   raise ValueError()
               return bearer
 
+          # Timing only. The Worker still verifies the signature and all authorization claims.
+          def ready_delay(token, audience, now):
+              _, payload, _ = token.split('.')
+              claims = json.loads(base64.urlsafe_b64decode(payload + '==='))
+              if claims.get('iss') != 'https://token.actions.githubusercontent.com' or claims.get('aud') != audience:
+                  raise ValueError()
+              issued, start, end = (claims[k] for k in ('iat', 'nbf', 'exp'))
+              if not all(type(n) is int for n in (issued, start, end)):
+                  raise ValueError()
+              # Workers reject even one second of future clock skew. Never retry the read.
+              delay = max(0, max(issued, start) + 2 - now)
+              if delay > 10 or now + delay >= min(end, issued + 300):
+                  raise ValueError()
+              return delay
+
+
           def publish(now, env, send):
               stage = 'source identity'
               try:
                   day = now.astimezone(dt.timezone(dt.timedelta(hours=5, minutes=30))).date()
                   date = (day - dt.timedelta(days=1)).isoformat()
                   source_token = identity(env, send, SOURCE)
+                  stage = 'source identity timing or audience'
+                  time.sleep(ready_delay(source_token, SOURCE, time.time()))
                   stage = 'aggregate'
                   row = send(SOURCE, source_token)
                   if (set(row) != {'date', 'count'} or row['date'] != date or
@@ -68,6 +88,8 @@ jobs:
                       raise ValueError()
                   stage = 'delivery identity'
                   bearer = identity(env, send, RECEIVER)
+                  stage = 'delivery identity timing or audience'
+                  time.sleep(ready_delay(bearer, RECEIVER, time.time()))
                   stage = 'delivery'
                   send(RECEIVER, bearer, {'date': date, 'count': row['count']})
               except Exception as error:
